@@ -1,0 +1,70 @@
+name: deploy-worker
+
+# Serialized deploys + the deploy gate.
+#
+# The `concurrency` block is GitHub Actions' built-in mutex: only one run
+# in the group executes at a time, and with cancel-in-progress: false a new
+# run WAITS instead of killing the deploy in flight. Never set
+# cancel-in-progress: true on a deploy — cancelling mid-upload can leave
+# the worker half-shipped. (For PR test runs, the opposite setting is
+# right; deploys are not tests.)
+#
+# Concurrency alone is not enough: it serializes CI runs against each
+# other, but it cannot stop a manual deploy from a stale checkout, and it
+# cannot tell that the source being deployed was built from an old base.
+# That is what deploy_gate.py adds: a base-version gate (the source must
+# declare the live version it was built from, and it must match), bindings
+# carried forward from the live worker, and a post-deploy route-manifest
+# verification that fails the run if any critical route is dead.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "worker/**"
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+
+      # Base-version check, before anything is uploaded: the source must
+      # declare the version it was built from, and it must equal the
+      # version live right now. A mismatch means this checkout is stale —
+      # deploying it would silently delete everything shipped since.
+      - name: Check declared base against live version
+        env:
+          SITE_URL: ${{ vars.SITE_URL }} # e.g. https://example.com
+        run: |
+          set -euo pipefail
+          LIVE=$(curl -fsS "$SITE_URL/status.json" | python3 -c "import json,sys; print(json.load(sys.stdin)['worker_version'])")
+          DECLARED=$(grep -oP 'deploy-gate:\s*version=\S+\s+base=\K[0-9]+\.[0-9]+' worker/worker.js | head -1)
+          echo "live=$LIVE declared_base=$DECLARED"
+          if [ "$LIVE" != "$DECLARED" ]; then
+            echo "::error::Source declares base $DECLARED but live is $LIVE. Rebase onto the live source before deploying."
+            exit 1
+          fi
+
+      # The gate itself: lock, base-version gate, bindings carried forward
+      # from the live worker, upload, then route-manifest verification.
+      # A manifest failure exits non-zero and fails this run.
+      - name: Deploy through the gate
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          DEPLOY_GATE_SITE_URL: ${{ vars.SITE_URL }}
+        run: |
+          python3 deploy_gate.py worker/worker.js \
+            --script-name "${{ vars.WORKER_SCRIPT_NAME }}" \
+            --manifest route-manifest.txt \
+            --builder "github-actions"
