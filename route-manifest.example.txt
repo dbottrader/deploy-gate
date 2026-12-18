@@ -1,0 +1,19 @@
+# Route manifest — verified after EVERY deploy by deploy_gate.py.
+# One route per line: PATH EXPECTED_HTTP_STATUS
+# A deploy whose post-deploy check fails any line is reported FAILED, not done.
+#
+# Copy this file to route-manifest.txt and replace the examples with YOUR
+# critical routes. Rule of thumb: every route whose silent loss would hurt
+# goes on this list, in the same change that adds the route to the worker.
+# In the 2026-12-17 incident (see INCIDENT-2026-12-17.md), every route on
+# the production manifest had been lost at least once to a stale-base
+# overwrite before the manifest existed.
+#
+# Redirects are first-class: list the expected 301/302, and the gate's
+# checker does not follow redirects, so a route that starts redirecting
+# (or stops) fails loudly instead of passing silently.
+
+/ 200
+/status.json 200
+/health 200
+# /old-path 301
